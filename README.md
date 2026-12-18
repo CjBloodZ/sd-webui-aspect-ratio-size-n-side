@@ -21,7 +21,7 @@
 - **Hold-to-Repeat with Acceleration** — hold `+` or `−` for 1 second to smoothly scroll megapixels automatically; after 5 seconds the speed doubles. `↑` and `↓` arrow keys also work inside the input field.
 - **Live Orientation & VRAM Load Indicator** — shows the current frame orientation (*Portrait*, *Landscape*, *Square*, etc.), visual preview boxes, exact dimensions, and color-coded megapixel load (cyan ≤ 2 MP, yellow 2–4 MP, orange 4–6 MP, red > 6 MP).
 - **Quick Swap (`⇅ Swap ⇄`) & Undo (`↩`)** — flip width and height in one click, or step back through your previous resolutions (up to 10 steps in history).
-- **10 Custom Preset Slots + Export / Import** — save up to 10 favorite resolutions (`P1–P10`) locally in your browser, and back them up or transfer them anytime via JSON file.
+- **10 Custom Preset Slots + Export / Import** — save up to 10 favorite resolutions (`P1–P10`) into a local `size_n_side_presets.json` file (shared across ports and browsers, ignored by Git), and back them up or transfer them anytime via JSON file.
 - **Full `txt2img` & `img2img` Support + Match Image Ratio** — both tabs work independently without interfering with each other. In `img2img`, the extension automatically switches to *Resize to*, and the **Match Image Ratio** button reads the loaded image's proportions and fits them to your current Target MP.
 
 ### Installation
@@ -45,7 +45,7 @@
 - **Удобная прокрутка удержанием** — зажмите `+` или `−` на 1 секунду, чтобы мегапиксели начали плавно меняться сами; через 5 секунд скорость автоматически удвоится. Также работают клавиши `↑` и `↓` в поле ввода.
 - **Наглядный индикатор ориентации и нагрузки** — в реальном времени показывает тип кадра (*Portrait*, *Landscape*, *Square* и т.д.), визуальную рамку, точное разрешение и мегапиксели с цветовой индикацией нагрузки на VRAM (голубой — до 2 MP, жёлтый — 2–4 MP, оранжевый — 4–6 MP, красный — выше 6 MP).
 - **Быстрый переворот (`⇅ Swap ⇄`) и отмена (`↩ Undo`)** — меняйте ширину и высоту местами в одно нажатие или возвращайтесь к предыдущему разрешению через историю изменений (до 10 шагов назад).
-- **10 слотов для своих пресетов + Экспорт / Импорт** — сохраняйте любимые разрешения (P1–P10) локально в браузере, а также выгружайте и загружайте их через JSON-файл для резервной копии или переноса.
+- **10 слотов для своих пресетов + Экспорт / Импорт** — сохраняйте любимые разрешения (P1–P10) в локальный файл `size_n_side_presets.json` в папке расширения (общий для любых портов и браузеров, не попадает в Git), а также выгружайте и загружайте их через JSON-файл для резервной копии или переноса.
 - **Полноценная работа в `txt2img` и `img2img` + подбор по картинке** — вкладки работают независимо и не мешают друг другу. В `img2img` расширение само переключает режим на *Resize to*, а кнопка **Match Image Ratio** считывает пропорции загруженного изображения и подгоняет разрешение под ваши текущие мегапиксели.
 
 ### Установка

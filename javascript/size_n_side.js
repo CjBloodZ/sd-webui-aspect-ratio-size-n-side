@@ -6,6 +6,154 @@
     window.snsHistory = { txt2img: [], img2img: [] };
     window.snsLastSeenDims = { txt2img: '', img2img: '' };
 
+    const PRESETS_API_URL = 'size-n-side/presets';
+    const PRESETS_STORAGE_KEY = 'sns_global_presets';
+    let snsPresetsCache = {};
+    let snsPresetsReady = false;
+    let snsServerSynced = false;
+    let snsWriteEpoch = 0;
+    let snsLastSyncAttempt = 0;
+    let snsSyncInFlight = null;
+    let snsSaveQueue = Promise.resolve();
+
+    function sanitizePresets(raw) {
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+        const cleaned = {};
+        for (let i = 1; i <= 10; i++) {
+            const key = String(i);
+            const pair = raw[key] || raw[i];
+            if (Array.isArray(pair) && pair.length >= 2) {
+                const w = parseInt(pair[0], 10);
+                const h = parseInt(pair[1], 10);
+                if (w >= 64 && h >= 64) {
+                    cleaned[key] = [w, h];
+                }
+            }
+        }
+        return cleaned;
+    }
+
+    function readLocalPresets() {
+        try {
+            const stored = localStorage.getItem(PRESETS_STORAGE_KEY);
+            return stored ? sanitizePresets(JSON.parse(stored)) : {};
+        } catch (e) {
+            return {};
+        }
+    }
+
+    function writeLocalPresets(presets) {
+        try {
+            localStorage.setItem(PRESETS_STORAGE_KEY, JSON.stringify(presets));
+        } catch (e) {}
+    }
+
+    function renderPresetSlotButtons() {
+        for (let i = 1; i <= 10; i++) {
+            const pair = snsPresetsCache[i];
+            const label = pair ? `P${i}: ${pair[0]}×${pair[1]}` : `Preset ${i}`;
+            document.querySelectorAll(`.sns-slot-btn-${i}`).forEach(btn => {
+                if (btn.textContent !== label) {
+                    btn.textContent = label;
+                }
+            });
+        }
+    }
+
+    async function persistPresetsToServer(presets, epoch) {
+        try {
+            const resp = await fetch(PRESETS_API_URL, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                credentials: 'same-origin',
+                body: JSON.stringify({ presets })
+            });
+            if (!resp.ok) return false;
+            const data = await resp.json();
+            if (data && data.ok) {
+                snsServerSynced = true;
+                snsPresetsReady = true;
+                if (epoch === snsWriteEpoch) {
+                    snsPresetsCache = sanitizePresets(data.presets || presets);
+                    writeLocalPresets(snsPresetsCache);
+                    renderPresetSlotButtons();
+                }
+                return true;
+            }
+        } catch (e) {}
+        return false;
+    }
+
+    function commitPresets(nextPresets) {
+        const cleaned = sanitizePresets(nextPresets);
+        snsWriteEpoch += 1;
+        const myEpoch = snsWriteEpoch;
+        snsPresetsCache = cleaned;
+        snsPresetsReady = true;
+        writeLocalPresets(cleaned);
+        renderPresetSlotButtons();
+        // Serialize POST writes so rapid Save/Delete actions keep strict order on disk.
+        snsSaveQueue = snsSaveQueue.then(() => persistPresetsToServer(cleaned, myEpoch));
+        return snsSaveQueue;
+    }
+
+    async function syncPresetsFromServer(force) {
+        if (snsSyncInFlight) return snsSyncInFlight;
+        const now = Date.now();
+        if (!force && (now - snsLastSyncAttempt) < 2500) return false;
+        snsLastSyncAttempt = now;
+
+        const epochAtStart = snsWriteEpoch;
+        snsSyncInFlight = (async () => {
+            try {
+                const resp = await fetch(PRESETS_API_URL, {
+                    method: 'GET',
+                    credentials: 'same-origin',
+                    cache: 'no-store'
+                });
+                if (!resp.ok) throw new Error('HTTP ' + resp.status);
+                const data = await resp.json();
+                if (!data || !data.ok) throw new Error('Bad presets response');
+
+                if (snsWriteEpoch !== epochAtStart) {
+                    return true;
+                }
+
+                if (data.exists) {
+                    snsPresetsCache = sanitizePresets(data.presets || {});
+                    writeLocalPresets(snsPresetsCache);
+                    snsServerSynced = true;
+                    snsPresetsReady = true;
+                    renderPresetSlotButtons();
+                } else {
+                    const local = readLocalPresets();
+                    if (Object.keys(local).length > 0) {
+                        snsPresetsCache = local;
+                        snsPresetsReady = true;
+                        renderPresetSlotButtons();
+                        await persistPresetsToServer(local, epochAtStart);
+                    } else {
+                        snsPresetsCache = {};
+                        snsServerSynced = true;
+                        snsPresetsReady = true;
+                        renderPresetSlotButtons();
+                    }
+                }
+                return true;
+            } catch (e) {
+                if (!snsPresetsReady && snsWriteEpoch === epochAtStart) {
+                    snsPresetsCache = readLocalPresets();
+                    snsPresetsReady = true;
+                    renderPresetSlotButtons();
+                }
+                return false;
+            } finally {
+                snsSyncInFlight = null;
+            }
+        })();
+        return snsSyncInFlight;
+    }
+
     const RATIO_MAP = {
         "1:1": 1.0,
         "3:2": 1.5,
@@ -443,10 +591,7 @@
 
     window.snsExportPresets = function(evt) {
         const btn = evt && evt.target ? evt.target.closest('button') : null;
-        let presets = {};
-        try {
-            presets = JSON.parse(localStorage.getItem('sns_global_presets') || '{}');
-        } catch(e) {}
+        const presets = snsPresetsReady ? snsPresetsCache : readLocalPresets();
 
         const jsonStr = JSON.stringify(presets, null, 2);
         try {
@@ -478,24 +623,13 @@
             const file = e.target.files && e.target.files[0];
             if (!file) return;
             const reader = new FileReader();
-            reader.onload = () => {
+            reader.onload = async () => {
                 try {
                     const parsed = JSON.parse(String(reader.result || '{}'));
                     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
                         throw new Error('Invalid format');
                     }
-                    const cleaned = {};
-                    for (let i = 1; i <= 10; i++) {
-                        const pair = parsed[String(i)] || parsed[i];
-                        if (Array.isArray(pair) && pair.length >= 2) {
-                            const w = parseInt(pair[0], 10);
-                            const h = parseInt(pair[1], 10);
-                            if (w >= 64 && h >= 64) {
-                                cleaned[String(i)] = [w, h];
-                            }
-                        }
-                    }
-                    localStorage.setItem('sns_global_presets', JSON.stringify(cleaned));
+                    await commitPresets(parsed);
                     refreshAllPresetButtons();
                     flashButtonText(btn, '✅ Imported', 1600);
                 } catch(err) {
@@ -513,21 +647,11 @@
     };
 
     function refreshAllPresetButtons() {
-        let presets = {};
-        try {
-            const stored = localStorage.getItem('sns_global_presets');
-            if (stored) {
-                presets = JSON.parse(stored);
-            }
-        } catch(e) {}
-
-        for (let i = 1; i <= 10; i++) {
-            const label = presets[i] ? `P${i}: ${presets[i][0]}×${presets[i][1]}` : `Preset ${i}`;
-            document.querySelectorAll(`.sns-slot-btn-${i}`).forEach(btn => {
-                if (btn.textContent !== label) {
-                    btn.textContent = label;
-                }
-            });
+        if (snsPresetsReady) {
+            renderPresetSlotButtons();
+        }
+        if (!snsServerSynced) {
+            syncPresetsFromServer(false);
         }
         initSwapButton();
         initRatioTooltips();
@@ -680,34 +804,42 @@
         });
     }
 
-    window.snsHandleSlot = function(idx, evt, explicitPrefix) {
+    window.snsHandleSlot = async function(idx, evt, explicitPrefix) {
         const prefix = explicitPrefix || getActivePrefix(evt);
-        let presets = {};
-        try {
-            presets = JSON.parse(localStorage.getItem('sns_global_presets') || '{}');
-        } catch(e) {}
+        if (!snsServerSynced) {
+            await syncPresetsFromServer(true);
+        }
+        const presets = Object.assign({}, snsPresetsCache);
 
         if (snsMode === 'save') {
             const [w, h] = window.snsGetCurDims(prefix);
-            presets[idx] = [w, h];
-            localStorage.setItem('sns_global_presets', JSON.stringify(presets));
-            refreshAllPresetButtons();
+            presets[String(idx)] = [w, h];
             window.snsToggleMode('save');
+            await commitPresets(presets);
         } else if (snsMode === 'delete') {
-            delete presets[idx];
-            localStorage.setItem('sns_global_presets', JSON.stringify(presets));
-            refreshAllPresetButtons();
+            delete presets[String(idx)];
             window.snsToggleMode('delete');
+            await commitPresets(presets);
         } else {
-            if (presets[idx]) {
-                const [w, h] = presets[idx];
-                window.snsSetDims(w, h, evt, prefix);
+            const pair = presets[String(idx)];
+            if (pair) {
+                window.snsSetDims(pair[0], pair[1], evt, prefix);
             }
         }
     };
 
+    window.addEventListener('focus', () => {
+        syncPresetsFromServer(false);
+    });
+    document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') {
+            syncPresetsFromServer(false);
+        }
+    });
+
     setInterval(() => window.snsUpdateIndicators(), 150);
     setInterval(refreshAllPresetButtons, 500);
+    syncPresetsFromServer(true);
     setTimeout(() => {
         initSwapButton();
         initRatioTooltips();

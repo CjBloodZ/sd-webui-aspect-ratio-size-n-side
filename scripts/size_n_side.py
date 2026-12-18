@@ -2,8 +2,124 @@
 # Aspect Ratio & Multi-Megapixel Resolution Manager
 # Priority: Absolute Top (-999999)
 
+import json
+import logging
+import os
+import tempfile
+import threading
+import time
+
 import gradio as gr
-from modules import scripts
+
+from modules import script_callbacks, scripts
+
+_LOGGER = logging.getLogger("size_n_side")
+_EXTENSION_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_PRESETS_FILE = os.path.join(_EXTENSION_DIR, "size_n_side_presets.json")
+_PRESETS_LOCK = threading.Lock()
+_PRESETS_ROUTE = "/size-n-side/presets"
+
+
+def _sanitize_presets(raw):
+    """Validate and normalize preset slots ('1'..'10' -> [w, h] with sides >= 64)."""
+    if not isinstance(raw, dict):
+        return {}
+    cleaned = {}
+    for idx in range(1, 11):
+        key = str(idx)
+        pair = raw.get(key) if key in raw else raw.get(idx)
+        if not isinstance(pair, (list, tuple)) or len(pair) < 2:
+            continue
+        raw_w, raw_h = pair[0], pair[1]
+        if isinstance(raw_w, bool) or isinstance(raw_h, bool):
+            continue
+        try:
+            w = int(float(raw_w))
+            h = int(float(raw_h))
+        except (TypeError, ValueError):
+            continue
+        if w >= 64 and h >= 64:
+            cleaned[key] = [w, h]
+    return cleaned
+
+
+def _load_presets_from_disk():
+    """Load saved presets from disk, returning (presets_dict, file_exists)."""
+    with _PRESETS_LOCK:
+        if not os.path.isfile(_PRESETS_FILE):
+            return {}, False
+        try:
+            with open(_PRESETS_FILE, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+        except (OSError, ValueError) as exc:
+            _LOGGER.warning("Failed to read %s: %s", _PRESETS_FILE, exc)
+            return {}, True
+    return _sanitize_presets(data), True
+
+
+def _save_presets_to_disk(raw):
+    """Sanitize and atomically write presets JSON to the extension directory."""
+    cleaned = _sanitize_presets(raw)
+    payload = json.dumps(cleaned, indent=2, ensure_ascii=False) + "\n"
+    with _PRESETS_LOCK:
+        os.makedirs(_EXTENSION_DIR, exist_ok=True)
+        fd, tmp_path = tempfile.mkstemp(dir=_EXTENSION_DIR, prefix=".size_n_side_presets.", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(payload)
+                fh.flush()
+            for attempt in range(4):
+                try:
+                    os.replace(tmp_path, _PRESETS_FILE)
+                    break
+                except PermissionError:
+                    if attempt == 3:
+                        raise
+                    time.sleep(0.02 * (attempt + 1))
+        except Exception:
+            if os.path.exists(tmp_path):
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
+            raise
+    return cleaned
+
+
+def _register_presets_api(_demo, app):
+    """Register GET/POST endpoints to share presets across ports and browsers."""
+    if app is None or any(getattr(route, "path", None) == _PRESETS_ROUTE for route in app.router.routes):
+        return
+
+    from fastapi import Request
+    from fastapi.responses import JSONResponse
+
+    @app.get(_PRESETS_ROUTE)
+    async def get_size_n_side_presets():
+        presets, exists = _load_presets_from_disk()
+        return JSONResponse(
+            {"ok": True, "presets": presets, "exists": exists},
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.post(_PRESETS_ROUTE)
+    async def save_size_n_side_presets(request: Request):
+        try:
+            body = await request.json()
+        except ValueError:
+            return JSONResponse({"ok": False, "error": "Invalid JSON body"}, status_code=400)
+
+        raw = body.get("presets") if isinstance(body, dict) and "presets" in body else body
+        if not isinstance(raw, dict):
+            return JSONResponse({"ok": False, "error": "Presets payload must be an object"}, status_code=400)
+
+        try:
+            cleaned = _save_presets_to_disk(raw)
+        except OSError as exc:
+            _LOGGER.warning("Failed to save %s: %s", _PRESETS_FILE, exc)
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
+
+        return JSONResponse({"ok": True, "presets": cleaned})
 
 # Multi-Megapixel Fixed Presets (all dimensions are multiples of 64)
 PRESETS = {
@@ -510,6 +626,8 @@ class AspectRatioManagerScript(scripts.Script):
     def ui(self, is_img2img):
         prefix = "img2img" if is_img2img else "txt2img"
 
+        initial_presets, _ = _load_presets_from_disk()
+
         with gr.Accordion("📐 Size-n-Side", open=False, elem_id=f"{prefix}_sns_accordion"):
             with gr.Row():
                 # Колонка 1: Фиксированные пресеты (1-5 MP в табах + All MP компактная сетка)
@@ -561,18 +679,18 @@ class AspectRatioManagerScript(scripts.Script):
                 export_btn.click(fn=None, _js="(e) => window.snsExportPresets(e)")
                 import_btn.click(fn=None, _js="(e) => window.snsImportPresets(e)")
 
-            # Пользовательские слоты P1 - P5
-            with gr.Row():
-                for idx in range(1, 6):
-                    btn_slot = gr.Button(f"Preset {idx}", size="sm", elem_classes=[f"sns-slot-btn-{idx}", "sns-btn", "sns-slot-btn"])
-                    btn_slot.click(fn=None, _js=f"(e) => window.snsHandleSlot({idx}, e, '{prefix}')")
-
-            # Пользовательские слоты P6 - P10
-            with gr.Row():
-                for idx in range(6, 11):
-                    btn_slot = gr.Button(f"Preset {idx}", size="sm", elem_classes=[f"sns-slot-btn-{idx}", "sns-btn", "sns-slot-btn"])
-                    btn_slot.click(fn=None, _js=f"(e) => window.snsHandleSlot({idx}, e, '{prefix}')")
+            # Пользовательские слоты P1 - P10 (по 5 кнопок в ряду)
+            for row_start, row_end in ((1, 6), (6, 11)):
+                with gr.Row():
+                    for idx in range(row_start, row_end):
+                        pair = initial_presets.get(str(idx))
+                        slot_label = f"P{idx}: {pair[0]}×{pair[1]}" if pair else f"Preset {idx}"
+                        btn_slot = gr.Button(slot_label, size="sm", elem_classes=[f"sns-slot-btn-{idx}", "sns-btn", "sns-slot-btn"])
+                        btn_slot.click(fn=None, _js=f"(e) => window.snsHandleSlot({idx}, e, '{prefix}')")
 
             gr.HTML('<div class="sns-author-tag">by Cj</div>', elem_classes=["sns-author-wrap"])
 
         return []
+
+
+script_callbacks.on_app_started(_register_presets_api)
